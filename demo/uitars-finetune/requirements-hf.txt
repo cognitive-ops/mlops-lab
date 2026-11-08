@@ -1,0 +1,7 @@
+transformers>=4.49
+torch
+pillow
+peft>=0.13
+accelerate>=1.0
+bitsandbytes   # only for --qlora
+deepspeed      # optional, multi-GPU full FT
