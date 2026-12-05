@@ -1,0 +1,4 @@
+ray[serve,llm]>=2.44
+vllm>=0.8.5
+openai>=1.50
+pillow

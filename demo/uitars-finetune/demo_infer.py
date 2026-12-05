@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageGrab
 from qwen_vl_utils import process_vision_info
 from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
 
-from convert_data import MAX_PIXELS, PROMPT
+from convert_data import MAX_PIXELS, PROMPT, smart_resize
 
 
 def parse_action(text: str) -> dict:
@@ -101,6 +101,37 @@ def predict(model, processor, img: Image.Image, task: str, coord: str = "pixel")
         if coord == "pixel":   # coords live in the resized image; grid is in 14px patches
             _, gh, gw = inputs["image_grid_thw"][0].tolist()
             act["screen_point"] = (x / (gw * 14) * W, y / (gh * 14) * H)
+        else:
+            act["screen_point"] = (x / 1000 * W, y / 1000 * H)
+    return act
+
+
+def predict_remote(endpoint: str, img: Image.Image, task: str, coord: str = "pixel",
+                   model: str = "ui-tars") -> dict:
+    """Same as predict() but calls an OpenAI-compatible server (Ray Serve + vLLM, see ../uitars-serve)."""
+    import base64
+    import io
+
+    from openai import OpenAI
+    W, H = img.size
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    r = OpenAI(base_url=endpoint, api_key="none").chat.completions.create(
+        model=model, temperature=0, max_tokens=256,
+        messages=[{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+            {"type": "text", "text": PROMPT.format(task=task)},
+        ]}])
+    reply = r.choices[0].message.content
+    act = parse_action(reply)
+    act["reply"] = reply
+    act["screen_point"] = None
+    if act["point"]:
+        x, y = act["point"]
+        if coord == "pixel":   # server resizes with the same smart_resize as training
+            rh, rw = smart_resize(H, W)
+            act["screen_point"] = (x / rw * W, y / rh * H)
         else:
             act["screen_point"] = (x / 1000 * W, y / 1000 * H)
     return act
