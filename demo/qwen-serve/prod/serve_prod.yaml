@@ -1,0 +1,25 @@
+# Ray Serve config for a running Ray cluster (VMs, or `ray up` cluster launcher).
+#   ray start --head ...            (on head)   /   ray start --address=<head>:6379   (on GPU workers)
+#   serve deploy serve_prod.yaml --address http://<head>:8265
+#   serve status --address http://<head>:8265
+# Path to qwen-prod.yaml must exist on the head node (where the Serve controller runs).
+
+proxy_location: EveryNode       # HTTP proxy on every node; put a cloud LB in front of all nodes:8000
+http_options:
+  host: 0.0.0.0
+  port: 8000
+  request_timeout_s: 300        # long generations
+  keep_alive_timeout_s: 75      # > LB idle timeout to avoid 502s
+
+logging_config:
+  encoding: JSON                # ship to Loki/ELK/CloudWatch
+  log_level: INFO
+  enable_access_log: false      # access logs at 100k+ req are noise; use metrics instead
+
+applications:
+  - name: qwen
+    route_prefix: /
+    import_path: ray.serve.llm:build_openai_app
+    args:
+      llm_configs:
+        - qwen-prod.yaml

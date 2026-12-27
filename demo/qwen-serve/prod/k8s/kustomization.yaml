@@ -1,0 +1,11 @@
+# Deploy (from demo/qwen-serve):
+#   kubectl apply -f prod/k8s/namespace.yaml
+#   kubectl create configmap qwen-llm-config -n llm --from-file=prod/qwen-prod.yaml \
+#       --dry-run=client -o yaml | kubectl apply -f -          # re-run after editing qwen-prod.yaml
+#   kubectl apply -k prod/k8s
+# Prereqs: KubeRay operator (helm install kuberay-operator kuberay/kuberay-operator),
+#          NVIDIA device plugin / GPU node pool.
+namespace: llm
+resources:
+  - namespace.yaml
+  - rayservice.yaml

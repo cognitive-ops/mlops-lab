@@ -1,0 +1,96 @@
+# RayService = Ray cluster + Serve app, with zero-downtime upgrades (new cluster spun up, traffic switched).
+# Two levels of autoscaling:
+#   1. Ray Serve adds replicas from request load (autoscaling_config in qwen-prod.yaml)
+#   2. Ray autoscaler adds GPU pods when replicas can't be placed (workerGroupSpecs min/max)
+#   3. (cloud) Cluster autoscaler / Karpenter adds GPU nodes when pods are Pending
+apiVersion: ray.io/v1
+kind: RayService
+metadata:
+  name: qwen
+spec:
+  serveConfigV2: |
+    proxy_location: EveryNode
+    http_options:
+      host: 0.0.0.0
+      port: 8000
+      request_timeout_s: 300
+      keep_alive_timeout_s: 75
+    logging_config:
+      encoding: JSON
+      log_level: INFO
+      enable_access_log: false
+    applications:
+      - name: qwen
+        route_prefix: /
+        import_path: ray.serve.llm:build_openai_app
+        args:
+          llm_configs:
+            - /configs/qwen-prod.yaml
+  rayClusterConfig:
+    rayVersion: "2.49.0"                   # match the image tag below
+    enableInTreeAutoscaling: true
+    autoscalerOptions:
+      idleTimeoutSeconds: 600
+    headGroupSpec:
+      rayStartParams:
+        num-gpus: "0"                      # no model replicas on head; it runs controller + proxy
+        dashboard-host: 0.0.0.0
+      template:
+        spec:
+          containers:
+            - name: ray-head
+              image: rayproject/ray-llm:2.49.0-py311-cu128   # pick a current ray-llm tag
+              resources:
+                requests: {cpu: "4", memory: 16Gi}
+                limits: {cpu: "4", memory: 16Gi}
+              ports:
+                - {containerPort: 6379, name: gcs}
+                - {containerPort: 8265, name: dashboard}
+                - {containerPort: 8000, name: serve}
+              volumeMounts:
+                - {name: llm-config, mountPath: /configs}
+          volumes:
+            - name: llm-config
+              configMap: {name: qwen-llm-config}
+    workerGroupSpecs:
+      - groupName: gpu-l4
+        replicas: 2
+        minReplicas: 2                     # = min_replicas in qwen-prod.yaml
+        maxReplicas: 16                    # = max_replicas (1 GPU per pod)
+        rayStartParams: {}
+        template:
+          spec:
+            nodeSelector:
+              cloud.google.com/gke-accelerator: nvidia-l4    # EKS: node.kubernetes.io/instance-type: g6.2xlarge
+            tolerations:
+              - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+            containers:
+              - name: ray-worker
+                image: rayproject/ray-llm:2.49.0-py311-cu128
+                env:
+                  - name: HF_TOKEN               # optional for public Qwen; avoids HF rate limits
+                    valueFrom:
+                      secretKeyRef: {name: hf-token, key: token, optional: true}
+                resources:
+                  requests: {cpu: "8", memory: 32Gi, nvidia.com/gpu: "1"}
+                  limits: {cpu: "8", memory: 32Gi, nvidia.com/gpu: "1"}
+                volumeMounts:
+                  - {name: llm-config, mountPath: /configs}
+                  - {name: dshm, mountPath: /dev/shm}    # NCCL/vLLM need big shared memory
+            volumes:
+              - name: llm-config
+                configMap: {name: qwen-llm-config}
+              - name: dshm
+                emptyDir: {medium: Memory, sizeLimit: 8Gi}
+---
+# Expose Serve proxies. KubeRay also creates <name>-serve-svc; this LB fronts it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen-lb
+spec:
+  type: LoadBalancer
+  selector:
+    ray.io/serve: "true"        # pods currently running a ready Serve proxy
+  ports:
+    - {name: http, port: 80, targetPort: 8000}

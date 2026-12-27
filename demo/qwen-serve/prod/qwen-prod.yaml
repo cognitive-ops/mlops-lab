@@ -1,0 +1,51 @@
+# Production LLMConfig: high-throughput online serving on a multi-GPU Ray cluster.
+# Target: 1 replica = 1x 24GB GPU (L4 / A10G) running Qwen2.5-7B-Instruct bf16.
+# Bigger GPUs / models: see "Scaling up" at the bottom.
+
+model_loading_config:
+  model_id: qwen
+  model_source: Qwen/Qwen2.5-7B-Instruct
+  # At scale, don't pull from HF on every replica start (slow, rate limited).
+  # Mirror weights to object storage once and load from there:
+  # model_source:
+  #   bucket_uri: s3://my-bucket/models/Qwen2.5-7B-Instruct
+
+accelerator_type: L4            # Ray schedules replicas only on nodes with this GPU (A10G, A100, H100, ...)
+log_engine_metrics: true        # vLLM metrics (TTFT, TPOT, KV cache %, queue) -> Ray Prometheus/Grafana
+
+deployment_config:
+  autoscaling_config:
+    min_replicas: 2             # >=2 for HA; never cold-start from zero on a live API
+    initial_replicas: 2
+    max_replicas: 16            # bounded by cluster GPU count / budget
+    target_ongoing_requests: 48 # per replica; tune with loadtest.py (sweet spot: just below where p95 latency jumps)
+    upscale_delay_s: 30         # react fast to bursts (a replica takes ~1-3 min to come up)
+    downscale_delay_s: 600      # scale down slowly, avoid flapping
+    metrics_interval_s: 10
+    look_back_period_s: 30
+  max_ongoing_requests: 96      # hard cap per replica, ~2x target; extra requests queue at the router
+  max_queued_requests: 2000     # beyond this the proxy returns 503 -> clients back off (load shedding)
+  graceful_shutdown_timeout_s: 60   # let in-flight generations finish on downscale
+  health_check_period_s: 10
+  # Prefix-aware routing: sends requests with a shared prompt prefix (system prompt, RAG context, chat history)
+  # to the replica that already has it in KV cache -> big TTFT win. Needs a recent Ray; check that it imports first.
+  # request_router_config:
+  #   request_router_class: ray.serve.llm.request_router:PrefixCacheAffinityRouter
+
+engine_kwargs:
+  tensor_parallel_size: 1
+  dtype: bfloat16
+  max_model_len: 8192           # cap context; shorter = more concurrent seqs fit in KV cache
+  gpu_memory_utilization: 0.92
+  max_num_seqs: 256             # max concurrent sequences per replica (continuous batching width)
+  max_num_batched_tokens: 8192  # per-step token budget; higher = throughput, lower = smoother latency
+  enable_chunked_prefill: true  # long prompts don't stall decoding of other requests
+  enable_prefix_caching: true   # reuse KV for shared prefixes (system prompts)
+  enable_auto_tool_choice: true
+  tool_call_parser: hermes
+  # quantization: fp8          # L4/H100 (Ada/Hopper): ~2x KV room + faster, small quality cost
+
+# Scaling up (per replica):
+#   A100/H100 80GB, Qwen2.5-7B   : max_num_seqs 512, max_num_batched_tokens 16384, accelerator_type A100/H100
+#   Qwen2.5-32B-Instruct         : tensor_parallel_size 2 on 2x80GB (or 4x L4 with -AWQ)
+#   Qwen3-30B-A3B (MoE)          : high quality, ~3B active params -> high throughput; TP 2 on 80GB GPUs
