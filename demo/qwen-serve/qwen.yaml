@@ -1,0 +1,29 @@
+# LLMConfig for Ray Serve LLM. Tuned for RTX 4070 Laptop 8GB VRAM, 16GB RAM, WSL2.
+# Used by serve_qwen.py, serve_qwen_custom.py and serve_config.yaml.
+#
+# Other models that fit 8GB (change model_source):
+#   Qwen/Qwen2.5-1.5B-Instruct    bf16 ~3GB, fastest
+#   Qwen/Qwen3-4B-AWQ             add reasoning_parser: qwen3 under engine_kwargs
+#   Qwen/Qwen2.5-7B-Instruct-AWQ  ~5.5GB, tight: max_model_len 2048, enforce_eager true
+# OOM? lower gpu_memory_utilization (0.80) / max_model_len (2048), set enforce_eager: true.
+
+model_loading_config:
+  model_id: qwen                          # name clients pass as `model`
+  model_source: Qwen/Qwen2.5-3B-Instruct-AWQ   # ~2GB 4-bit weights, ~4GB left for KV cache
+
+deployment_config:
+  autoscaling_config:                     # one laptop GPU -> exactly one replica
+    min_replicas: 1
+    max_replicas: 1
+  max_ongoing_requests: 32
+
+engine_kwargs:
+  tensor_parallel_size: 1
+  max_model_len: 4096
+  max_num_seqs: 16                        # concurrent sequences; bounds KV cache pressure
+  gpu_memory_utilization: 0.85            # Windows display shares the GPU
+  enforce_eager: false                    # true = no CUDA graphs, saves ~0.5-1GB, slower decode
+  dtype: auto                             # AWQ -> fp16
+  enable_prefix_caching: true
+  enable_auto_tool_choice: true           # OpenAI-style tool calling
+  tool_call_parser: hermes                # Qwen2.5 / Qwen3 format

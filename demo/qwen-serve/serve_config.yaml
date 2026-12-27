@@ -1,0 +1,19 @@
+# Ray Serve app config (declarative). Use with the Serve CLI:
+#   ray start --head --num-gpus=1 --num-cpus=8 --object-store-memory=1000000000
+#   serve run serve_config.yaml          # dev, foreground
+#   serve deploy serve_config.yaml       # to running cluster; `serve status` to check
+#   ray stop
+# Run from this directory: llm_configs path is relative to the working dir.
+
+proxy_location: HeadOnly
+http_options:
+  host: 0.0.0.0
+  port: 8000
+
+applications:
+  - name: qwen
+    route_prefix: /
+    import_path: ray.serve.llm:build_openai_app
+    args:
+      llm_configs:
+        - qwen.yaml
