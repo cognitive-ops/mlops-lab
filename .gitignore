@@ -20,3 +20,7 @@ venv/
 **/*.sqlite
 # wandb run logs (contain account email/metadata)
 **/wandb/
+
+# NVIDIA Nsight Systems traces
+*.nsys-rep
+*.qdstrm
